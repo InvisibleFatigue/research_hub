@@ -1,0 +1,336 @@
+/**
+ * app.js - Main Controller for Research Hub
+ */
+
+// --- State Management ---
+const state = {
+  activeFilter: 'all', // 'all', 'mecfs', 'fibro', 'bookmarked'
+  articles: [],        // Holds fetched PubMed articles
+  isLoading: false,
+  savedIds: JSON.parse(localStorage.getItem('savedPubMedIds')) || []
+};
+
+// --- DOM Elements ---
+const DOM = {
+  feed: document.getElementById('article-feed'),
+  loader: document.getElementById('loader'),
+  emptyState: document.getElementById('empty-state'),
+  emptyStateMsg: document.getElementById('empty-state-msg'),
+  pageTitle: document.getElementById('page-title'),
+  feedStats: document.getElementById('feed-stats'),
+  navItems: document.querySelectorAll('.nav-item'),
+  btnExport: document.getElementById('btn-export-digest')
+};
+
+// --- PubMed API Config ---
+// e.g. "Myalgic Encephalomyelitis" OR "Chronic Fatigue Syndrome"
+const QUERIES = {
+  mecfs: '"Myalgic Encephalomyelitis" OR "Chronic Fatigue Syndrome"',
+  fibro: '"Fibromyalgia"'
+};
+const BASE_URL = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils';
+
+/**
+ * Initialization Event Listener
+ */
+document.addEventListener('DOMContentLoaded', () => {
+  setupEventListeners();
+  fetchAndRenderFeed('all');
+});
+
+/**
+ * Wire up UI interactions
+ */
+function setupEventListeners() {
+  DOM.navItems.forEach(item => {
+    item.addEventListener('click', (e) => {
+      // 1. Update Active styling
+      DOM.navItems.forEach(n => n.classList.remove('active'));
+      const target = e.currentTarget;
+      target.classList.add('active');
+
+      // 2. Trigger fetch/render based on filter
+      const filter = target.getAttribute('data-filter');
+      handleNavigation(filter);
+    });
+  });
+
+  // Delegated event listener for dynamic "Read More" and Bookmarks
+  DOM.feed.addEventListener('click', (e) => {
+    // Handle Bookmark click
+    const bookmarkBtn = e.target.closest('.btn-bookmark');
+    if (bookmarkBtn) {
+      const id = bookmarkBtn.getAttribute('data-id');
+      toggleBookmark(id, bookmarkBtn);
+    }
+
+    // Handle "Read More" click
+    const readMoreBtn = e.target.closest('.read-more');
+    if (readMoreBtn) {
+      const abstractEl = readMoreBtn.previousElementSibling;
+      abstractEl.classList.toggle('expanded');
+      readMoreBtn.textContent = abstractEl.classList.contains('expanded') ? 'Show Less' : 'Read More';
+    }
+  });
+
+  // Option 2 hook
+  DOM.btnExport.addEventListener('click', () => {
+    alert("Phase 2 Feature: This block will eventually structure a JSON/PDF payload of your bookmarked items and pass it to a Python/LLM digest engine.");
+  });
+}
+
+/**
+ * Handle sidebar clicks and update header UI
+ */
+function handleNavigation(filter) {
+  if (state.activeFilter === filter && filter !== 'bookmarked') return; // Prevent double fetching
+  
+  state.activeFilter = filter;
+  state.articles = []; // Clear feed
+  
+  switch(filter) {
+    case 'all':
+      DOM.pageTitle.textContent = "Latest Research";
+      fetchAndRenderFeed('all');
+      break;
+    case 'mecfs':
+      DOM.pageTitle.textContent = "ME/CFS Updates";
+      fetchAndRenderFeed('mecfs');
+      break;
+    case 'fibro':
+      DOM.pageTitle.textContent = "Fibromyalgia Updates";
+      fetchAndRenderFeed('fibro');
+      break;
+    case 'bookmarked':
+      DOM.pageTitle.textContent = "Saved Papers";
+      renderBookmarks();
+      break;
+  }
+}
+
+/**
+ * Fetch PubMed Data Pipeline
+ */
+async function fetchAndRenderFeed(type) {
+  setLoading(true);
+  
+  try {
+    let ids = [];
+    
+    // Step 1: E-Search (Get IDs)
+    if (type === 'all') {
+      const [mecfsIds, fibroIds] = await Promise.all([
+        fetchIds(QUERIES.mecfs, 10),
+        fetchIds(QUERIES.fibro, 10)
+      ]);
+      // Interleave/combine arrays for a mixed feed
+      ids = [...new Set([...mecfsIds, ...fibroIds])].sort(() => Math.random() - 0.5); 
+    } else {
+      ids = await fetchIds(QUERIES[type], 20);
+    }
+
+    if (ids.length === 0) throw new Error("No recent articles found.");
+
+    // Step 2: E-Summary (Get Details for those IDs)
+    const detailedArticles = await fetchDetails(ids);
+    
+    // Step 3: Inject Custom Badging Metadata based on search terms
+    state.articles = detailedArticles.map(article => ({
+      ...article,
+      tags: determineTags(article, type)
+    }));
+
+    renderFeed(state.articles);
+
+  } catch (error) {
+    console.error("PubMed API Error:", error);
+    showEmptyState(error.message);
+  } finally {
+    setLoading(false);
+  }
+}
+
+// E-Utilities search
+async function fetchIds(term, retmax=15) {
+  const url = `${BASE_URL}/esearch.fcgi?db=pubmed&term=${encodeURIComponent(term)}&retmode=json&retmax=${retmax}&sort=date`;
+  const response = await fetch(url);
+  const data = await response.json();
+  return data.esearchresult.idlist || [];
+}
+
+// E-Utilities summary
+async function fetchDetails(ids) {
+  if (!ids || ids.length === 0) return [];
+  const url = `${BASE_URL}/esummary.fcgi?db=pubmed&id=${ids.join(',')}&retmode=json`;
+  const response = await fetch(url);
+  const data = await response.json();
+  
+  const results = data.result;
+  const articles = ids.map(id => results[id]);
+  return articles.filter(a => a); // remove undefined
+}
+
+// Determine if the article leans ME/CFS or Fibro based on the title/abstract/source
+function determineTags(article, queryType) {
+  const tags = [];
+  const combinedText = (article.title + " " + article.source).toLowerCase();
+  
+  if (queryType === 'all') {
+    if (combinedText.includes('fatigue') || combinedText.includes('myalgic') || combinedText.includes('cfs')) tags.push('ME/CFS');
+    if (combinedText.includes('fibromyalgia')) tags.push('Fibromyalgia');
+  } else if (queryType === 'mecfs') {
+    tags.push('ME/CFS');
+  } else if (queryType === 'fibro') {
+    tags.push('Fibromyalgia');
+  }
+  
+  return tags.length ? tags : ['General'];
+}
+
+/**
+ * Handle Bookmarks
+ */
+async function renderBookmarks() {
+  setLoading(true);
+  try {
+    if (state.savedIds.length === 0) {
+      showEmptyState("You haven't saved any papers yet.");
+      setLoading(false);
+      return;
+    }
+    
+    const detailedArticles = await fetchDetails(state.savedIds);
+    // Persist tags as 'Saved' for the badging
+    state.articles = detailedArticles.map(article => ({
+      ...article,
+      tags: ['Saved']
+    }));
+    
+    renderFeed(state.articles);
+  } catch (e) {
+    showEmptyState("Error loading saved items.");
+  } finally {
+    setLoading(false);
+  }
+}
+
+function toggleBookmark(id, btnElement) {
+  const index = state.savedIds.indexOf(id);
+  if (index > -1) {
+    // Remove
+    state.savedIds.splice(index, 1);
+    btnElement.classList.remove('active');
+  } else {
+    // Add
+    state.savedIds.push(id);
+    btnElement.classList.add('active');
+  }
+  localStorage.setItem('savedPubMedIds', JSON.stringify(state.savedIds));
+  
+  // Custom: if we unbookmark something WHILE on the bookmarked tab, remove it from DOM
+  if (state.activeFilter === 'bookmarked' && index > -1) {
+    const card = btnElement.closest('.article-card');
+    card.style.opacity = '0';
+    setTimeout(() => {
+      card.remove();
+      if (state.savedIds.length === 0) showEmptyState("You haven't saved any papers yet.");
+    }, 300);
+  }
+}
+
+
+/**
+ * DOM Rendering logic
+ */
+function renderFeed(articles) {
+  DOM.feed.innerHTML = ''; // Clear current feed
+  
+  if (!articles || articles.length === 0) {
+    showEmptyState("No articles could be rendered.");
+    return;
+  }
+
+  DOM.feedStats.textContent = `Showing ${articles.length} recent papers`;
+
+  articles.forEach(article => {
+    // Format authors
+    const authorString = article.authors && article.authors.length 
+      ? article.authors.map(a => a.name).slice(0, 3).join(', ') + (article.authors.length > 3 ? ' et al.' : '')
+      : 'Unknown Authors';
+
+    // Formatting PubDate safely
+    let formattedDate = article.pubdate || 'Recent';
+
+    // Tags rendering
+    const tagsHTML = article.tags.map(tag => {
+      const cls = tag === 'ME/CFS' ? 'badge-mecfs' : tag === 'Fibromyalgia' ? 'badge-fibro' : 'badge-mecfs';
+      return `<span class="badge ${cls}">${tag}</span>`;
+    }).join('');
+
+    // Is Bookmarked?
+    const isSaved = state.savedIds.includes(article.uid);
+    const bookmarkActive = isSaved ? 'active' : '';
+
+    const card = document.createElement('div');
+    card.className = 'article-card';
+    card.innerHTML = `
+      <div class="card-header">
+        <div class="article-badges">
+          ${tagsHTML}
+        </div>
+        <button class="btn-bookmark ${bookmarkActive}" data-id="${article.uid}" aria-label="Save Article">
+           <!-- SVG Bookmark Icon -->
+           <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
+        </button>
+      </div>
+      
+      <h3 class="article-title">
+        <a href="https://pubmed.ncbi.nlm.nih.gov/${article.uid}/" target="_blank" rel="noopener noreferrer">
+          ${article.title}
+        </a>
+      </h3>
+      
+      <div class="article-meta">
+        <span>${authorString}</span>
+        <span>&bull;</span>
+        <span>${article.source}</span>
+        <span>&bull;</span>
+        <span>${formattedDate}</span>
+      </div>
+      
+      <!-- PubMed eSummary usually lacks the full abstract, but it might have snippets in sortpubdate. 
+           We display whatever text is available or default to prompting them to click through. -->
+      <div class="article-abstract">
+        ${article.title} published in ${article.source}. Due to API limits without an NCBI Key, full abstracts require clicking the title to view on PubMed directly.
+      </div>
+      <button class="read-more hidden">Read More</button>
+    `;
+
+    DOM.feed.appendChild(card);
+  });
+
+  DOM.feed.classList.remove('hidden');
+}
+
+
+/**
+ * Helper Visibility Functions
+ */
+function setLoading(isLoading) {
+  state.isLoading = isLoading;
+  if (isLoading) {
+    DOM.loader.classList.remove('hidden');
+    DOM.feed.classList.add('hidden');
+    DOM.emptyState.classList.add('hidden');
+    DOM.feedStats.textContent = 'Fetching...';
+  } else {
+    DOM.loader.classList.add('hidden');
+  }
+}
+
+function showEmptyState(msg) {
+  DOM.emptyStateMsg.textContent = msg;
+  DOM.emptyState.classList.remove('hidden');
+  DOM.feed.classList.add('hidden');
+  DOM.feedStats.textContent = '';
+}
