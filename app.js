@@ -162,10 +162,26 @@ async function fetchAndRenderFeed(type) {
     const detailedArticles = await fetchDetails(ids);
     
     // Step 3: Inject Custom Badging Metadata based on search terms
-    state.articles = detailedArticles.map(article => ({
-      ...article,
-      tags: determineTags(article, type)
-    }));
+    state.articles = detailedArticles.map(article => {
+      const { subject, sample } = extractSubjectAndSample(article.title);
+      const evidence = determineEvidenceLevel(article.pubtype);
+
+      const standardTags = determineTags(article, type).map(t => ({
+         label: t, 
+         class: t === 'ME/CFS' ? 'badge-mecfs' : t === 'Fibromyalgia' ? 'badge-fibro' : 'badge-mecfs'
+      }));
+
+      // Assemble all badges
+      const allTags = [...standardTags];
+      if (evidence) allTags.push(evidence);
+      if (subject) allTags.push(subject);
+      if (sample) allTags.push(sample);
+
+      return {
+        ...article,
+        displayBadges: allTags
+      };
+    });
 
     renderFeed(state.articles);
 
@@ -215,6 +231,56 @@ function determineTags(article, queryType) {
   return tags.length ? tags : ['General'];
 }
 
+function determineEvidenceLevel(pubtypes) {
+  if (!pubtypes || !Array.isArray(pubtypes)) return null;
+  const typesText = pubtypes.join(' ').toLowerCase();
+
+  if (typesText.includes('meta-analysis') || typesText.includes('systematic review')) {
+    return { label: '🟢 Meta-Analysis', class: 'badge-meta' };
+  }
+  if (typesText.includes('randomized controlled trial') || typesText.includes('clinical trial')) {
+    return { label: '🟡 Clinical Trial', class: 'badge-trial' };
+  }
+  if (typesText.includes('observational study') || typesText.includes('cohort study')) {
+    return { label: '🟠 Observational', class: 'badge-obs' };
+  }
+  if (typesText.includes('case report') || typesText.includes('case studies')) {
+    return { label: '🔴 Case Report', class: 'badge-case' };
+  }
+  if (typesText.includes('review')) {
+    return { label: '🔵 Review', class: 'badge-human' }; 
+  }
+  return null;
+}
+
+function extractSubjectAndSample(title) {
+  const t = title.toLowerCase();
+  let subject = null;
+  let sample = null;
+
+  // Subject extraction
+  if (t.includes('mice') || t.includes('mouse') || t.includes('rat') || t.includes('animal model')) {
+    subject = { label: '🐁 Animal', class: 'badge-animal' };
+  } else if (t.includes('in vitro') || t.includes('cell line') || t.includes('cultured')) {
+    subject = { label: '🧫 In Vitro', class: 'badge-cell' };
+  } else if (t.includes('patient') || t.includes('human') || t.includes('participant') || t.includes('women') || t.includes('men')) {
+    subject = { label: '🧑 Human', class: 'badge-human' };
+  }
+
+  // Sample size extraction (simplified regex)
+  const nMatch = t.match(/n\s*=\s*(\d+)/i);
+  if (nMatch && nMatch[1]) {
+    sample = { label: `n=${nMatch[1]}`, class: 'badge-sample' };
+  } else {
+    const pMatch = t.match(/(\d+)\s+(patients|participants|subjects|individuals|cases)/i);
+    if (pMatch && pMatch[1]) {
+      sample = { label: `n=${pMatch[1]}`, class: 'badge-sample' };
+    }
+  }
+
+  return { subject, sample };
+}
+
 /**
  * Handle Bookmarks
  */
@@ -228,11 +294,18 @@ async function renderBookmarks() {
     }
     
     const detailedArticles = await fetchDetails(state.savedIds);
-    // Persist tags as 'Saved' for the badging
-    state.articles = detailedArticles.map(article => ({
-      ...article,
-      tags: ['Saved']
-    }));
+    
+    // Persist tags as 'Saved' / Retain badges
+    state.articles = detailedArticles.map(article => {
+      const { subject, sample } = extractSubjectAndSample(article.title);
+      const evidence = determineEvidenceLevel(article.pubtype);
+      const allTags = [{ label: 'Saved', class: 'badge-mecfs' }];
+      if (evidence) allTags.push(evidence);
+      if (subject) allTags.push(subject);
+      if (sample) allTags.push(sample);
+
+      return { ...article, displayBadges: allTags };
+    });
     
     renderFeed(state.articles);
   } catch (e) {
@@ -290,9 +363,8 @@ function renderFeed(articles) {
     let formattedDate = article.pubdate || 'Recent';
 
     // Tags rendering
-    const tagsHTML = article.tags.map(tag => {
-      const cls = tag === 'ME/CFS' ? 'badge-mecfs' : tag === 'Fibromyalgia' ? 'badge-fibro' : 'badge-mecfs';
-      return `<span class="badge ${cls}">${tag}</span>`;
+    const tagsHTML = (article.displayBadges || []).map(badge => {
+      return `<span class="badge ${badge.class}">${badge.label}</span>`;
     }).join('');
 
     // Is Bookmarked?
