@@ -19,7 +19,8 @@ const DOM = {
   pageTitle: document.getElementById('page-title'),
   feedStats: document.getElementById('feed-stats'),
   navItems: document.querySelectorAll('.nav-item'),
-  btnExport: document.getElementById('btn-export-digest')
+  btnExport: document.getElementById('btn-export-digest'),
+  yearCheckboxes: document.querySelectorAll('.year-checkbox')
 };
 
 // --- PubMed API Config ---
@@ -52,6 +53,16 @@ function setupEventListeners() {
       // 2. Trigger fetch/render based on filter
       const filter = target.getAttribute('data-filter');
       handleNavigation(filter);
+    });
+  });
+
+  // Filter by year listeners
+  DOM.yearCheckboxes.forEach(cb => {
+    cb.addEventListener('change', () => {
+      // Don't refetch if on bookmarks page
+      if (state.activeFilter !== 'bookmarked') {
+        fetchAndRenderFeed(state.activeFilter);
+      }
     });
   });
 
@@ -117,16 +128,32 @@ async function fetchAndRenderFeed(type) {
   try {
     let ids = [];
     
+    // Calculate Year Filter
+    const checkedYears = Array.from(DOM.yearCheckboxes)
+      .filter(cb => cb.checked)
+      .map(cb => `"${cb.value}"[PDAT]`);
+
+    if (checkedYears.length === 0) {
+      showEmptyState("Please select at least one year to view articles.");
+      setLoading(false);
+      return;
+    }
+
+    let yearFilter = "";
+    if (checkedYears.length < DOM.yearCheckboxes.length) {
+       yearFilter = ` AND (${checkedYears.join(' OR ')})`;
+    }
+
     // Step 1: E-Search (Get IDs)
     if (type === 'all') {
       const [mecfsIds, fibroIds] = await Promise.all([
-        fetchIds(QUERIES.mecfs, 10),
-        fetchIds(QUERIES.fibro, 10)
+        fetchIds(QUERIES.mecfs, yearFilter, 10),
+        fetchIds(QUERIES.fibro, yearFilter, 10)
       ]);
       // Interleave/combine arrays for a mixed feed
       ids = [...new Set([...mecfsIds, ...fibroIds])].sort(() => Math.random() - 0.5); 
     } else {
-      ids = await fetchIds(QUERIES[type], 20);
+      ids = await fetchIds(QUERIES[type], yearFilter, 20);
     }
 
     if (ids.length === 0) throw new Error("No recent articles found.");
@@ -151,8 +178,9 @@ async function fetchAndRenderFeed(type) {
 }
 
 // E-Utilities search
-async function fetchIds(term, retmax=15) {
-  const url = `${BASE_URL}/esearch.fcgi?db=pubmed&term=${encodeURIComponent(term)}&retmode=json&retmax=${retmax}&sort=date`;
+async function fetchIds(term, yearFilter, retmax=15) {
+  const fullTerm = term + yearFilter;
+  const url = `${BASE_URL}/esearch.fcgi?db=pubmed&term=${encodeURIComponent(fullTerm)}&retmode=json&retmax=${retmax}&sort=date`;
   const response = await fetch(url);
   const data = await response.json();
   return data.esearchresult.idlist || [];
