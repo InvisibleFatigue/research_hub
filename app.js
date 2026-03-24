@@ -20,7 +20,15 @@ const DOM = {
   feedStats: document.getElementById('feed-stats'),
   navItems: document.querySelectorAll('.nav-item'),
   btnExport: document.getElementById('btn-export-digest'),
-  yearCheckboxes: document.querySelectorAll('.year-checkbox')
+  yearCheckboxes: document.querySelectorAll('.year-checkbox'),
+  topicCheckboxes: document.querySelectorAll('.topic-checkbox')
+};
+
+const TOPIC_QUERIES = {
+  blood: '("blood" OR "biomarker" OR "plasma" OR "serum" OR "diagnostic")',
+  brain: '("brain" OR "neuroinflammation" OR "neurological" OR "cognitive" OR "central nervous system")',
+  viral: '("virus" OR "viral" OR "immune" OR "autoimmune" OR "T-cell" OR "cytokine" OR "infection")',
+  metabolic: '("mitochondria" OR "metabolic" OR "energy" OR "ATP" OR "metabolism")'
 };
 
 // --- PubMed API Config ---
@@ -60,6 +68,15 @@ function setupEventListeners() {
   DOM.yearCheckboxes.forEach(cb => {
     cb.addEventListener('change', () => {
       // Don't refetch if on bookmarks page
+      if (state.activeFilter !== 'bookmarked') {
+        fetchAndRenderFeed(state.activeFilter);
+      }
+    });
+  });
+
+  // Filter by topic listeners
+  DOM.topicCheckboxes.forEach(cb => {
+    cb.addEventListener('change', () => {
       if (state.activeFilter !== 'bookmarked') {
         fetchAndRenderFeed(state.activeFilter);
       }
@@ -144,16 +161,26 @@ async function fetchAndRenderFeed(type) {
        yearFilter = ` AND (${checkedYears.join(' OR ')})`;
     }
 
+    // Calculate Topic Filter
+    const checkedTopics = Array.from(DOM.topicCheckboxes)
+      .filter(cb => cb.checked)
+      .map(cb => TOPIC_QUERIES[cb.value]);
+
+    let topicFilter = "";
+    if (checkedTopics.length > 0) {
+      topicFilter = ` AND (${checkedTopics.join(' OR ')})`;
+    }
+
     // Step 1: E-Search (Get IDs)
     if (type === 'all') {
       const [mecfsIds, fibroIds] = await Promise.all([
-        fetchIds(QUERIES.mecfs, yearFilter, 10),
-        fetchIds(QUERIES.fibro, yearFilter, 10)
+        fetchIds(QUERIES.mecfs, yearFilter, topicFilter, 10),
+        fetchIds(QUERIES.fibro, yearFilter, topicFilter, 10)
       ]);
       // Interleave/combine arrays for a mixed feed
       ids = [...new Set([...mecfsIds, ...fibroIds])].sort(() => Math.random() - 0.5); 
     } else {
-      ids = await fetchIds(QUERIES[type], yearFilter, 20);
+      ids = await fetchIds(QUERIES[type], yearFilter, topicFilter, 20);
     }
 
     if (ids.length === 0) throw new Error("No recent articles found.");
@@ -194,8 +221,8 @@ async function fetchAndRenderFeed(type) {
 }
 
 // E-Utilities search
-async function fetchIds(term, yearFilter, retmax=15) {
-  const fullTerm = term + yearFilter;
+async function fetchIds(term, yearFilter, topicFilter, retmax=15) {
+  const fullTerm = term + yearFilter + topicFilter;
   const url = `${BASE_URL}/esearch.fcgi?db=pubmed&term=${encodeURIComponent(fullTerm)}&retmode=json&retmax=${retmax}&sort=date`;
   const response = await fetch(url);
   const data = await response.json();
